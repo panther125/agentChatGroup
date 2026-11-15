@@ -1,0 +1,18 @@
+node_modules/
+data/
+tmp/
+*.log
+.DS_Store
+
+# 本地环境与凭据
+.env
+.env.*
+*.pem
+*.key
+credentials*.json
+auth*.json
+
+# 本地 IDE / 工具配置
+.vscode/
+.trae/
+.idea/

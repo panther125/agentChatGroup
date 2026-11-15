@@ -1,0 +1,15 @@
+{
+  "name": "agent-group-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "本地 Agent 群聊：把本机已安装的 CLI Agent 拉进一个群聊，@ 派活并实时流式回显",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "tunnel": "node lib/tunnel.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
