@@ -16,3 +16,4 @@ auth*.json
 .vscode/
 .trae/
 .idea/
+.workbuddy/

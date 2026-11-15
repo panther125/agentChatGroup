@@ -1,3 +1,5 @@
+import { renderMarkdown } from './markdown.js';
+
 const $ = (sel, root = document) => root.querySelector(sel);
 
 const KIND_LABEL = {
@@ -13,12 +15,15 @@ const KIND_LABEL = {
 };
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
+const PAINT_INTERVAL = 120;
 
 const state = {
   members: [],
   messages: [],
   detected: [],
   presets: {},
+  modelCatalog: {},
+  modelOverrides: new Map(),
   workspaces: [],
   bulletin: [],
   workspaceId: '',
@@ -34,7 +39,8 @@ const state = {
 };
 
 const refs = new Map();
-const pendingPaint = new Set();
+const paintAt = new Map();
+const paintTimer = new Map();
 let emptyHtml = '';
 
 /* ------------------------------------------------------------------ */
@@ -91,6 +97,48 @@ function messageById(id) {
 function isMemberRunning(member) {
   if (!member) return false;
   return Boolean(member.running) || state.running.has(member.id);
+}
+
+/* ---- 模型选择：候选目录（服务端按 CLI 类型下发） ---- */
+
+function modelCatalogOf(kind) {
+  return state.modelCatalog[kind] || state.modelCatalog.custom || { options: [], hint: '', listable: false };
+}
+
+function modelOptionsOf(kind) {
+  const list = modelCatalogOf(kind).options;
+  return Array.isArray(list) ? list : [];
+}
+
+function shortModel(value, limit = 26) {
+  const text = String(value || '');
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+function fillModelDatalist(list, kind) {
+  if (!list) return;
+  list.dataset.modelKind = kind;
+  list.innerHTML = modelOptionsOf(kind)
+    .map((option) => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label || option.value)}</option>`)
+    .join('');
+}
+
+function refreshModelOptions() {
+  for (const list of document.querySelectorAll('datalist[data-model-kind]')) {
+    fillModelDatalist(list, list.dataset.modelKind);
+  }
+}
+
+async function fetchModelsFromCli(kind, command = '', memberId = '') {
+  const result = await api('/api/models/detect', {
+    method: 'POST',
+    body: { kind, command, memberId },
+  });
+  if (result.catalog) state.modelCatalog[kind] = result.catalog;
+  refreshModelOptions();
+  renderChips();
+  if (!result.ok) throw new Error(result.error || '未能拉取模型列表');
+  return result;
 }
 
 function fmtTime(ts) {
@@ -152,6 +200,7 @@ async function boot() {
     state.messages = data.messages;
     state.detected = data.detected;
     state.presets = data.presets;
+    state.modelCatalog = data.modelCatalog || {};
     state.workspaces = data.workspaces || [];
     state.bulletin = data.bulletin || [];
     state.workspaceId = data.settings?.lastWorkspaceId || '';
@@ -228,13 +277,28 @@ function connectEvents() {
     if (stick) scrollToBottom();
   });
   source.addEventListener('member:update', (event) => {
-    const { members } = JSON.parse(event.data);
-    state.members = members;
+    const data = JSON.parse(event.data);
+    if (Array.isArray(data.members)) {
+      state.members = data.members;
+    } else if (data.member?.id) {
+      // CLI 回读模型、快速切换模型时只推送单个成员，别把整个列表置空。
+      const index = state.members.findIndex((m) => m.id === data.member.id);
+      if (index >= 0) state.members[index] = data.member;
+      else state.members.push(data.member);
+    } else {
+      return;
+    }
     commitMembers();
     renderMembers();
     renderStacks();
     renderDetail();
     renderExamples();
+  });
+  source.addEventListener('model:catalog', (event) => {
+    state.modelCatalog = JSON.parse(event.data).catalog || state.modelCatalog;
+    refreshModelOptions();
+    renderChips();
+    renderDetail();
   });
   source.addEventListener('chat:cleared', () => {
     state.messages = [];
@@ -257,6 +321,7 @@ function startPolling() {
       const stick = isNearBottom();
       state.members = data.members;
       state.running = new Set(data.running || []);
+      state.modelCatalog = data.modelCatalog || state.modelCatalog;
       state.workspaces = data.workspaces || [];
       state.bulletin = data.bulletin || [];
       commitMembers();
@@ -281,6 +346,8 @@ async function syncFromServer() {
     state.members = data.members;
     state.messages = data.messages;
     state.detected = data.detected;
+    state.presets = data.presets || state.presets;
+    state.modelCatalog = data.modelCatalog || state.modelCatalog;
     state.workspaces = data.workspaces || [];
     state.bulletin = data.bulletin || [];
     state.running = new Set(data.running || []);
@@ -420,9 +487,10 @@ function renderMembers() {
     const meta = el('div', 'meta');
     meta.append(el('div', 'm-name', member.name));
     const sub = [KIND_LABEL[member.kind] || member.kind, basename(member.cwd)];
-    const modelText = member.modelLabel || member.model;
-    if (modelText) sub.push(modelText);
+    const modelText = member.modelLabel || member.selectedModel || member.model;
+    if (modelText) sub.push(`模型 ${shortModel(modelText, 22)}`);
     if (running) sub.push('执行中');
+    if (member.queued) sub.push(`排队 ${member.queued}`);
     meta.append(el('div', 'm-sub', sub.join(' · ')));
     row.append(meta);
 
@@ -498,9 +566,10 @@ function renderDetail() {
   profile.append(createAvatar(member, { className: 'lg', status: isMemberRunning(member) ? 'running' : 'idle' }));
   profile.append(el('div', 'p-name', member.name));
   profile.append(el('div', 'p-kind', `${KIND_LABEL[member.kind] || member.kind} · ${member.command ? basename(member.command) : ''}`));
-  const modelText = member.modelLabel || member.model;
+  const modelText = member.modelLabel || member.selectedModel || member.model;
   if (modelText) {
-    profile.append(el('div', 'p-model', `当前模型：${modelText}${member.modelLabel ? '（手动）' : ''}`));
+    const origin = member.selectedModel ? '（已指定）' : member.modelLabel ? '（备注）' : '（CLI 回读）';
+    profile.append(el('div', 'p-model', `当前模型：${shortModel(modelText, 40)}${origin}`));
   }
   if (member.persona) {
     profile.append(el('div', 'p-persona', member.persona));
@@ -509,6 +578,7 @@ function renderDetail() {
   statusWrap.innerHTML = statusChip(isMemberRunning(member) ? 'running' : 'idle');
   profile.append(statusWrap);
   body.append(profile);
+  body.append(renderModelPicker(member));
 
   const info = el('div', 'info-list');
   const rows = [
@@ -610,10 +680,84 @@ function statusChip(status) {
   if (status === 'error') {
     return '<span class="bubble-status error">执行失败</span>';
   }
+  if (status === 'queued') {
+    return '<span class="bubble-status queued">排队中</span>';
+  }
+  if (status === 'cancelled') {
+    return '<span class="bubble-status cancelled">已取消</span>';
+  }
   if (status === 'idle') {
     return '<span class="bubble-status done">空闲</span>';
   }
   return '<span class="bubble-status stopped">已停止</span>';
+}
+
+/** 详情面板里的模型快捷选择：可下拉，也可自由输入任意模型 ID。 */
+function renderModelPicker(member) {
+  const wrap = el('div', 'model-picker');
+  const catalog = modelCatalogOf(member.kind);
+
+  const title = el('div', 'mp-title', '执行模型');
+  title.append(el('span', 'mp-badge', member.selectedModel ? '已指定' : 'CLI 默认'));
+  wrap.append(title);
+
+  const row = el('div', 'mp-row');
+  const input = el('input');
+  input.id = 'detailModelInput';
+  input.setAttribute('list', 'detailModelList');
+  input.setAttribute('placeholder', '输入或选择模型 ID');
+  input.spellcheck = false;
+  input.value = member.selectedModel || '';
+  const list = document.createElement('datalist');
+  list.id = 'detailModelList';
+  fillModelDatalist(list, member.kind);
+
+  const apply = el('button', 'btn', '应用');
+  apply.addEventListener('click', async () => {
+    const model = input.value.trim();
+    apply.disabled = true;
+    try {
+      const result = await api(`/api/members/${encodeURIComponent(member.id)}/model`, {
+        method: 'PATCH',
+        body: { model },
+      });
+      Object.assign(member, result.member);
+      toast(model ? `已为 ${member.name} 指定模型 ${model}` : `已恢复 ${member.name} 的 CLI 默认模型`, 'ok');
+      renderMembers();
+      renderDetail();
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      apply.disabled = false;
+    }
+  });
+  row.append(input, list, apply);
+  wrap.append(row);
+
+  const foot = el('div', 'mp-foot');
+  foot.append(el('span', '', catalog.hint || '留空则使用 CLI 自身配置的模型'));
+  if (catalog.listable) {
+    const fetchBtn = el('button', 'link-btn', '从 CLI 获取可用模型');
+    fetchBtn.addEventListener('click', async () => {
+      fetchBtn.disabled = true;
+      fetchBtn.textContent = '拉取中…';
+      try {
+        const result = await fetchModelsFromCli(member.kind, member.command, member.id);
+        toast(`已获取 ${result.models.length} 个可用模型`, 'ok');
+        renderDetail();
+      } catch (err) {
+        toast(err.message, 'err');
+        fetchBtn.disabled = false;
+        fetchBtn.textContent = '从 CLI 获取可用模型';
+        return;
+      }
+      fetchBtn.disabled = false;
+      fetchBtn.textContent = '从 CLI 获取可用模型';
+    });
+    foot.append(fetchBtn);
+  }
+  wrap.append(foot);
+  return wrap;
 }
 
 function permissionLabel(member) {
@@ -630,6 +774,9 @@ function renderTimeline() {
   const timeline = $('#timeline');
   timeline.innerHTML = '';
   refs.clear();
+  for (const timer of paintTimer.values()) clearTimeout(timer);
+  paintTimer.clear();
+  paintAt.clear();
 
   if (!state.messages.length) {
     timeline.innerHTML = emptyHtml;
@@ -749,56 +896,57 @@ function paintText(msg) {
 
   if (!hasText) {
     entry.textEl.innerHTML = '';
+    entry.textEl.classList.remove('md');
     if (msg.role === 'agent' && msg.status === 'running') {
       const hint = el('span', 'pending-hint');
       hint.innerHTML = '<span class="dots"><i></i><i></i><i></i></span>正在执行…';
       entry.textEl.append(hint);
     }
+    if (msg.role === 'agent' && msg.status === 'queued') {
+      const hint = el('span', 'pending-hint');
+      hint.append(document.createTextNode(`排队中 · 队列第 ${msg.queuePosition || 1} 位，前面的任务结束后自动开始`));
+      entry.textEl.append(hint);
+    }
+    if (msg.role === 'agent' && msg.status === 'cancelled') {
+      entry.textEl.append(el('span', 'pending-hint', msg.error || '排队已取消，本条任务没有执行'));
+    }
     return;
   }
-  renderRich(entry.textEl, msg.text);
+  renderMarkdown(entry.textEl, msg.text, { streaming: msg.status === 'running' });
 }
 
-function renderRich(container, text) {
-  container.textContent = '';
-  const parts = String(text).split('```');
-  parts.forEach((part, index) => {
-    if (!part) return;
-    if (index % 2 === 1) {
-      let content = part;
-      const firstNewline = content.indexOf('\n');
-      if (firstNewline !== -1 && firstNewline < 24 && !/\s/.test(content.slice(0, firstNewline))) {
-        content = content.slice(firstNewline + 1);
-      }
-      const pre = document.createElement('pre');
-      const code = document.createElement('code');
-      code.textContent = content.replace(/\n$/, '');
-      pre.append(code);
-      container.append(pre);
-      return;
-    }
-    const div = el('div', 'text-part');
-    const segments = part.split(/(`[^`\n]+`)/g);
-    for (const seg of segments) {
-      if (seg.startsWith('`') && seg.endsWith('`') && seg.length > 2) {
-        const code = el('code', '', seg.slice(1, -1));
-        div.append(code);
-      } else if (seg) {
-        div.append(document.createTextNode(seg));
-      }
-    }
-    container.append(div);
-  });
+function paintNow(id) {
+  paintAt.set(id, performance.now());
+  const msg = messageById(id);
+  if (msg) paintText(msg);
+}
+
+function cancelPaint(id) {
+  const timer = paintTimer.get(id);
+  if (timer === undefined) return;
+  clearTimeout(timer);
+  paintTimer.delete(id);
 }
 
 function schedulePaint(id) {
-  if (pendingPaint.has(id)) return;
-  pendingPaint.add(id);
-  requestAnimationFrame(() => {
-    pendingPaint.delete(id);
-    const msg = messageById(id);
-    if (msg) paintText(msg);
-  });
+  const msg = messageById(id);
+  if (!msg) return;
+  if (msg.status !== 'running') {
+    cancelPaint(id);
+    paintNow(id);
+    return;
+  }
+  const wait = PAINT_INTERVAL - (performance.now() - (paintAt.get(id) || 0));
+  if (wait <= 0) {
+    cancelPaint(id);
+    paintNow(id);
+    return;
+  }
+  if (paintTimer.has(id)) return;
+  paintTimer.set(id, setTimeout(() => {
+    paintTimer.delete(id);
+    paintNow(id);
+  }, wait));
 }
 
 function paintActivities(msg) {
@@ -843,7 +991,9 @@ function activityIcon(kind) {
 function paintError(msg) {
   const entry = refs.get(msg.id);
   if (!entry) return;
-  const error = msg.status === 'stopped' ? '' : (msg.error && msg.error !== msg.text ? msg.error : '');
+  const error = (msg.status === 'stopped' || msg.status === 'cancelled')
+    ? ''
+    : (msg.error && msg.error !== msg.text ? msg.error : '');
   if (!error) {
     entry.errorEl.hidden = true;
     entry.errorEl.textContent = '';
@@ -860,6 +1010,36 @@ function paintFoot(msg) {
   if (!entry) return;
   entry.footEl.innerHTML = '';
   const status = msg.status;
+
+  if (status === 'queued') {
+    const span = el('span');
+    span.append(document.createTextNode(`队列第 ${msg.queuePosition || 1} 位 · 已等待 `));
+    const elapsed = el('b', 'elapsed');
+    elapsed.dataset.start = String(msg.queuedAt || Date.now());
+    elapsed.textContent = fmtDuration(Date.now() - (msg.queuedAt || Date.now()));
+    span.append(elapsed);
+    entry.footEl.append(span);
+
+    const cancel = el('button', 'stop-btn cancel-queue-btn', '取消排队');
+    cancel.addEventListener('click', async () => {
+      cancel.disabled = true;
+      cancel.textContent = '取消中…';
+      try {
+        await api(`/api/queue/${encodeURIComponent(msg.id)}/cancel`, { method: 'POST' });
+      } catch (err) {
+        toast(err.message, 'err');
+        cancel.disabled = false;
+        cancel.textContent = '取消排队';
+      }
+    });
+    entry.footEl.append(cancel);
+    return;
+  }
+
+  if (status === 'cancelled') {
+    entry.footEl.append(el('span', '', '已取消排队 · 任务未执行'));
+    return;
+  }
 
   if (status === 'running') {
     const span = el('span');
@@ -953,20 +1133,32 @@ function scrollToBottom(force = false) {
 function tick() {
   const now = Date.now();
   const running = [];
+  let queued = 0;
   for (const msg of state.messages) {
-    if (msg.status !== 'running') continue;
-    running.push(msg);
     const node = refs.get(msg.id)?.footEl?.querySelector('.elapsed');
-    if (node) node.textContent = fmtDuration(now - (msg.startedAt || now));
+    if (msg.status === 'running') {
+      running.push(msg);
+      if (node) node.textContent = fmtDuration(now - (Number(node.dataset.start) || msg.startedAt || now));
+    } else if (msg.status === 'queued') {
+      queued += 1;
+      if (node) node.textContent = fmtDuration(now - (Number(node.dataset.start) || msg.queuedAt || now));
+    }
   }
   const hint = $('#typingHint');
-  if (running.length) {
+  if (running.length || queued) {
     const names = [...new Set(running.map((m) => m.memberName).filter(Boolean))];
-    hint.innerHTML = `<span class="dots"><i></i><i></i><i></i></span>${names.length === 1 ? `${escapeHtml(names[0])} 正在执行…` : `${running.length} 个成员正在执行…`}`;
+    const parts = [];
+    if (running.length) {
+      parts.push(names.length === 1 ? `${escapeHtml(names[0])} 正在执行…` : `${running.length} 个成员正在执行…`);
+    }
+    if (queued) parts.push(`${queued} 个任务排队中`);
+    hint.innerHTML = `<span class="dots"><i></i><i></i><i></i></span>${parts.join(' · ')}`;
   } else {
     hint.textContent = '';
   }
-  document.title = running.length ? `● 执行中 · Agent 群聊` : 'Agent 群聊';
+  document.title = running.length
+    ? '● 执行中 · Agent 群聊'
+    : queued ? `● ${queued} 个任务排队中 · Agent 群聊` : 'Agent 群聊';
 }
 
 /* ------------------------------------------------------------------ */
@@ -1065,6 +1257,8 @@ function openMemberModal(member = null) {
     permission: state.presets[initialKind]?.permission || '',
     extraArgs: '',
     modelLabel: '',
+    selectedModel: '',
+    modelArg: '',
     persona: '',
     avatar: state.presets[initialKind]?.avatar || '',
     color: state.presets[initialKind]?.color || '#2563eb',
@@ -1118,10 +1312,24 @@ function openMemberModal(member = null) {
             <label>标签颜色</label>
             <input id="f-color" type="color" value="${escapeHtml(initial.color || '#2563eb')}">
           </div>
+          <div class="field full model-field">
+            <label>执行模型（留空 = 跟随 CLI 默认配置）</label>
+            <div class="row-inline">
+              <input id="f-selected-model" list="memberModelList" value="${escapeHtml(initial.selectedModel || '')}" placeholder="输入或下拉选择模型 ID，例如 sonnet / opencode/beam-free">
+              <button class="btn" id="fetchModels" type="button">从 CLI 获取</button>
+            </div>
+            <datalist id="memberModelList" data-model-kind="${escapeHtml(initialKind)}"></datalist>
+            <div class="help" id="modelHelp"></div>
+          </div>
+          <div class="field">
+            <label>模型参数模板（高级，可选）</label>
+            <input id="f-model-arg" value="${escapeHtml(initial.modelArg || '')}" placeholder="留空即用 --model {model}">
+            <div class="help">少数 CLI 参数不同时可填 -m {model} 或 --model={model}</div>
+          </div>
           <div class="field">
             <label>模型备注（可选）</label>
-            <input id="f-model" value="${escapeHtml(initial.modelLabel || '')}" placeholder="例如 deepseek-chat，用于覆盖自动识别">
-            <div class="help">留空则显示 CLI 实际返回的模型</div>
+            <input id="f-model" value="${escapeHtml(initial.modelLabel || '')}" placeholder="例如 deepseek-chat">
+            <div class="help">仅影响界面显示，不会传给 CLI</div>
           </div>
           <div class="field">
             <label>角色设定（可选）</label>
@@ -1152,6 +1360,22 @@ function openMemberModal(member = null) {
 
   const kindSelect = $('#f-kind');
   const permSelect = $('#f-permission');
+  const modelList = $('#memberModelList');
+  const modelHelp = $('#modelHelp');
+  const fetchBtn = $('#fetchModels');
+
+  const syncModelField = (kind) => {
+    fillModelDatalist(modelList, kind);
+    const catalog = modelCatalogOf(kind);
+    const count = (catalog.options || []).length;
+    modelHelp.textContent = `${catalog.hint || '留空则使用 CLI 自身配置的模型'}` +
+      (count ? ` · ${count} 个候选` : '') + ' · 下一条任务生效，正在跑的任务不受影响';
+    fetchBtn.disabled = !catalog.listable;
+    fetchBtn.title = catalog.listable
+      ? '执行本机 CLI 的模型列表命令，拉取可用模型'
+      : '该 CLI 没有列出模型的命令，可直接手动输入模型 ID';
+  };
+  syncModelField(initialKind);
 
   const fillPermissions = (kind) => {
     const preset = state.presets[kind];
@@ -1177,6 +1401,7 @@ function openMemberModal(member = null) {
     const kind = kindSelect.value;
     const preset = state.presets[kind];
     fillPermissions(kind);
+    syncModelField(kind);
     if (preset) {
       const detected = state.detected.find((d) => d.kind === kind);
       if (!isEdit) $('#f-name').value = preset.label;
@@ -1186,6 +1411,21 @@ function openMemberModal(member = null) {
     }
     $('#verLine').textContent = '支持 .cmd / .exe；.ps1 请改用同目录 .cmd';
     $('#verLine').className = 'help';
+  });
+
+  fetchBtn.addEventListener('click', async () => {
+    const kind = kindSelect.value;
+    fetchBtn.disabled = true;
+    fetchBtn.textContent = '拉取中…';
+    try {
+      const result = await fetchModelsFromCli(kind, $('#f-command').value.trim(), member?.id || '');
+      toast(`已获取 ${result.models.length} 个可用模型，可在下拉里选择`, 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      fetchBtn.textContent = '从 CLI 获取';
+      syncModelField(kind);
+    }
   });
 
   $('#testCommand').addEventListener('click', async () => {
@@ -1224,6 +1464,8 @@ function openMemberModal(member = null) {
       avatar: $('#f-avatar').value.trim().toUpperCase(),
       color: $('#f-color').value,
       modelLabel: $('#f-model').value.trim(),
+      selectedModel: $('#f-selected-model').value.trim(),
+      modelArg: $('#f-model-arg').value.trim(),
       persona: $('#f-persona').value.trim(),
     };
     try {
@@ -1261,6 +1503,9 @@ function openMemberModal(member = null) {
 function renderChips() {
   const wrap = $('#mentionChips');
   wrap.innerHTML = '';
+  for (const key of [...state.modelOverrides.keys()]) {
+    if (!state.mentions.has(key)) state.modelOverrides.delete(key);
+  }
   for (const id of state.mentions) {
     const member = memberById(id);
     if (!member) continue;
@@ -1269,6 +1514,33 @@ function renderChips() {
     const dot = el('span', 'mc-dot');
     dot.style.background = member.color || '#2563eb';
     chip.append(dot, document.createTextNode(member.name));
+
+    // 只针对这一条消息临时换模型；想长期固定请在成员资料里设置。
+    const current = state.modelOverrides.get(id) || '';
+    const options = modelOptionsOf(member.kind);
+    const select = el('select', 'mc-model');
+    select.title = '仅对本次消息临时指定模型（长期设置请到成员资料）';
+    select.append(new Option(
+      member.selectedModel ? `默认 · ${shortModel(member.selectedModel, 14)}` : '默认 · CLI 配置',
+      '',
+    ));
+    if (current && !options.some((option) => option.value === current)) {
+      select.append(new Option(current, current));
+    }
+    for (const option of options.slice(0, 80)) {
+      select.append(new Option(shortModel(option.value, 30), option.value));
+    }
+    select.value = current;
+    select.addEventListener('change', () => {
+      const model = select.value.trim();
+      if (model) state.modelOverrides.set(id, model);
+      else state.modelOverrides.delete(id);
+      toast(model
+        ? `本次消息为 ${member.name} 临时指定 ${shortModel(model, 30)}`
+        : `已恢复 ${member.name} 的默认模型`, 'ok');
+    });
+    chip.append(select);
+
     const remove = el('button', '', '×');
     remove.title = '取消提及';
     remove.addEventListener('click', () => {
@@ -1608,10 +1880,17 @@ async function sendMessage() {
     }));
     await api('/api/send', {
       method: 'POST',
-      body: { text, mentions, attachments, workspaceId: state.workspaceId || '' },
+      body: {
+        text,
+        mentions,
+        attachments,
+        workspaceId: state.workspaceId || '',
+        modelOverrides: Object.fromEntries(state.modelOverrides),
+      },
     });
     input.value = '';
     state.mentions.clear();
+    state.modelOverrides.clear();
     state.attachments = [];
     renderChips();
     renderAttachmentChips();

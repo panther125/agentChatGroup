@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设计稿 · Markdown 渲染升级</title>
+<meta name="color-scheme" content="light dark">
+<script>
+  // 与生产一致：加载样式前定主题，避免闪白
+  try {
+    var t = localStorage.getItem('agentchat-theme');
+    if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.dataset.theme = t;
+  } catch (e) {}
+</script>
+<link rel="stylesheet" href="../public/styles.css">
+<link rel="stylesheet" href="./markdown-mockup.css">
+</head>
+<body class="mock">
+<div class="mock-wrap">
+
+  <div class="mock-head">
+    <div>
+      <h1>Markdown 渲染升级 · 设计稿</h1>
+      <p>agentChat · 第 4 项 · 左＝现状，右＝提案。内容为虚构示例，仅用于展示排版。</p>
+    </div>
+    <div class="spacer"></div>
+    <button class="mock-theme" id="themeBtn" type="button">切换深色 / 浅色</button>
+  </div>
+
+  <div class="mock-note">
+    <b>看什么：</b>同一段 Agent 回复，现状把标题、表格、任务列表、引用、链接全部当纯文本显示；
+    提案按 Markdown 正确排版，并给代码块加上语言标签、复制按钮、语法高亮与超长折叠。
+    <b>约束：</b>零 npm 依赖、无构建、流式重绘不卡顿、Agent 输出按不可信内容处理（不注入 HTML）。
+  </div>
+
+  <!-- ============ 主对照 ============ -->
+  <div class="compare">
+
+    <!-- 现状 -->
+    <div>
+      <div class="col-head">
+        <span class="col-tag">现状</span>
+        <span class="desc">renderRich() 只识别代码块与行内代码</span>
+      </div>
+      <div class="msg agent">
+        <div class="avatar" style="--mc:#0f766e">Qd</div>
+        <div class="msg-main">
+          <div class="msg-head">
+            <span class="m-name">Qoder</span>
+            <span class="tag agent-tag">AGENT</span>
+            <span class="tag model-tag">Auto</span>
+            <time>21:42:07</time>
+            <span style="margin-left:auto"><span class="bubble-status done">已完成</span></span>
+          </div>
+          <div class="bubble">
+            <div class="bubble-text">
+              <div class="text-part">## 结论
+401 的根因是 **普通 fetch 没带鉴权头**：<code>api()</code> 只依赖 Cookie，而远程隧道下 Cookie 被 <code>SameSite=Lax</code> 拦掉了。
+
+### 改动清单
+| 文件 | 改动 | 风险 |
+| --- | --- | --- |
+| <code>public/app.js</code> | <code>api()</code> 统一附带 <code>x-agentchat-token</code> | 低 |
+| <code>server.js</code> | <code>hasAccess()</code> 支持 header 校验 | 低 |
+
+### 待办
+- [x] 复现 401（隧道 + 口令）
+- [x] 修复 fetch 鉴权头
+- [ ] 补一条回归用例
+  - [ ] 覆盖无 token 的 401 分支
+- [ ] 更新 README
+
+&gt; 注意：<code>AGENTCHAT_TOKEN</code> 未设置时服务只监听 <code>127.0.0.1</code>，不要改成 <code>0.0.0.0</code>。
+
+关键代码：
+</div>
+              <pre><code>async function api(path, options = {}) {
+  // 统一带上口令，避免依赖 Cookie
+  const headers = { 'Content-Type': 'application/json' };
+  if (TOKEN) headers['x-agentchat-token'] = TOKEN;
+  const res = await fetch(path, { ...options, headers });
+  if (!res.ok) throw new Error('请求失败：' + res.status);
+  return res.json();
+}</code></pre>
+              <div class="text-part">
+更多细节见 [Cloudflare Tunnel 文档](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)，~~旧的轮询降级方案~~ 已不再需要。</div>
+            </div>
+            <div class="bubble-foot"><span>用时 42s</span><span class="sep">/</span><span>上下文 第 9 轮</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 提案 -->
+    <div>
+      <div class="col-head">
+        <span class="col-tag new">提案</span>
+        <span class="desc">块级 + 行内 + 代码块增强</span>
+      </div>
+      <div class="msg agent">
+        <div class="avatar" style="--mc:#0f766e">Qd</div>
+        <div class="msg-main">
+          <div class="msg-head">
+            <span class="m-name">Qoder</span>
+            <span class="tag agent-tag">AGENT</span>
+            <span class="tag model-tag">Auto</span>
+            <time>21:42:07</time>
+            <span style="margin-left:auto"><span class="bubble-status done">已完成</span></span>
+          </div>
+          <div class="bubble">
+            <div class="bubble-text">
+              <div class="md">
+                <h2>结论</h2>
+                <p>401 的根因是 <strong>普通 fetch 没带鉴权头</strong>：<code>api()</code> 只依赖 Cookie，而远程隧道下 Cookie 被 <code>SameSite=Lax</code> 拦掉了。</p>
+
+                <h3>改动清单</h3>
+                <div class="md-table-wrap">
+                  <table>
+                    <thead><tr><th>文件</th><th>改动</th><th>风险</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>public/app.js</code></td><td><code>api()</code> 统一附带 <code>x-agentchat-token</code></td><td>低</td></tr>
+                      <tr><td><code>server.js</code></td><td><code>hasAccess()</code> 支持 header 校验</td><td>低</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <h3>待办</h3>
+                <ul class="md-task">
+                  <li class="md-task-item done">
+                    <span class="md-task-box"><svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2l2.4 2.4 4.6-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                    <span class="md-task-text">复现 401（隧道 + 口令）</span>
+                  </li>
+                  <li class="md-task-item done">
+                    <span class="md-task-box"><svg viewBox="0 0 12 12" fill="none"><path d="M2.5 6.2l2.4 2.4 4.6-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                    <span class="md-task-text">修复 fetch 鉴权头</span>
+                  </li>
+                  <li class="md-task-item">
+                    <span class="md-task-box"></span>
+                    <span class="md-task-text">补一条回归用例
+                      <ul class="md-task">
+                        <li class="md-task-item"><span class="md-task-box"></span><span class="md-task-text">覆盖无 token 的 401 分支</span></li>
+                      </ul>
+                    </span>
+                  </li>
+                  <li class="md-task-item"><span class="md-task-box"></span><span class="md-task-text">更新 README</span></li>
+                </ul>
+
+                <blockquote><p>注意：<code>AGENTCHAT_TOKEN</code> 未设置时服务只监听 <code>127.0.0.1</code>，不要改成 <code>0.0.0.0</code>。</p></blockquote>
+
+                <p>关键代码：</p>
+
+                <div class="md-code">
+                  <div class="md-code-head">
+                    <span class="md-code-lang">js</span>
+                    <span class="md-code-meta">9 行</span>
+                    <button class="md-code-copy" type="button">
+                      <svg viewBox="0 0 24 24" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="2"/><path d="M5 15V5a2 2 0 012-2h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                      复制
+                    </button>
+                  </div>
+                  <pre><code><span class="tk-kw">async function</span> <span class="tk-fn">api</span><span class="tk-punc">(</span>path<span class="tk-punc">,</span> options <span class="tk-punc">=</span> <span class="tk-punc">{}</span><span class="tk-punc">)</span> <span class="tk-punc">{</span>
+  <span class="tk-com">// 统一带上口令，避免依赖 Cookie</span>
+  <span class="tk-kw">const</span> headers <span class="tk-punc">=</span> <span class="tk-punc">{</span> <span class="tk-str">'Content-Type'</span><span class="tk-punc">:</span> <span class="tk-str">'application/json'</span> <span class="tk-punc">}</span><span class="tk-punc">;</span>
+  <span class="tk-kw">if</span> <span class="tk-punc">(</span>TOKEN<span class="tk-punc">)</span> headers<span class="tk-punc">[</span><span class="tk-str">'x-agentchat-token'</span><span class="tk-punc">]</span> <span class="tk-punc">=</span> TOKEN<span class="tk-punc">;</span>
+  <span class="tk-kw">const</span> res <span class="tk-punc">=</span> <span class="tk-kw">await</span> <span class="tk-fn">fetch</span><span class="tk-punc">(</span>path<span class="tk-punc">,</span> <span class="tk-punc">{</span> <span class="tk-punc">...</span>options<span class="tk-punc">,</span> headers <span class="tk-punc">}</span><span class="tk-punc">)</span><span class="tk-punc">;</span>
+  <span class="tk-kw">if</span> <span class="tk-punc">(</span><span class="tk-punc">!</span>res<span class="tk-punc">.</span>ok<span class="tk-punc">)</span> <span class="tk-kw">throw new</span> <span class="tk-fn">Error</span><span class="tk-punc">(</span><span class="tk-str">'请求失败：'</span> <span class="tk-punc">+</span> res<span class="tk-punc">.</span>status<span class="tk-punc">)</span><span class="tk-punc">;</span>
+  <span class="tk-kw">return</span> res<span class="tk-punc">.</span><span class="tk-fn">json</span><span class="tk-punc">(</span><span class="tk-punc">)</span><span class="tk-punc">;</span>
+<span class="tk-punc">}</span></code></pre>
+                </div>
+
+                <p>更多细节见 <a href="https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/" target="_blank" rel="noopener noreferrer">Cloudflare Tunnel 文档</a>，<del>旧的轮询降级方案</del> 已不再需要。</p>
+              </div>
+            </div>
+            <div class="bubble-foot"><span>用时 42s</span><span class="sep">/</span><span>上下文 第 9 轮</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 代码块三态 ============ -->
+  <div class="mock-section">
+    <h2>代码块的三种状态</h2>
+    <p class="sub">流式期间围栏还没闭合，也要按代码块显示，但不能给复制按钮（内容不完整）。</p>
+    <div class="spec-grid">
+
+      <div class="spec-card">
+        <h3>① 流式中 · 未闭合围栏</h3>
+        <div class="bubble streaming">
+          <div class="bubble-text">
+            <div class="md">
+              <p>正在改 <code>server.js</code>：</p>
+              <div class="md-code">
+                <div class="md-code-head">
+                  <span class="md-code-lang">js</span>
+                  <span class="md-code-stream"><i></i>生成中</span>
+                  <button class="md-code-copy" type="button" disabled>复制</button>
+                </div>
+                <pre><code><span class="tk-kw">function</span> <span class="tk-fn">hasAccess</span><span class="tk-punc">(</span>req<span class="tk-punc">,</span> url<span class="tk-punc">)</span> <span class="tk-punc">{</span>
+  <span class="tk-kw">if</span> <span class="tk-punc">(</span><span class="tk-punc">!</span>ACCESS_TOKEN<span class="tk-punc">)</span> <span class="tk-kw">return true</span><span class="tk-punc">;</span></code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="spec-card">
+        <h3>② 超长代码 · 默认折叠（&gt; 24 行）</h3>
+        <div class="bubble">
+          <div class="bubble-text">
+            <div class="md">
+              <div class="md-code collapsed">
+                <div class="md-code-head">
+                  <span class="md-code-lang">bash</span>
+                  <span class="md-code-meta">62 行</span>
+                  <button class="md-code-copy" type="button">复制</button>
+                </div>
+                <div class="md-code-fold">
+                  <pre><code><span class="tk-com">#!/usr/bin/env bash</span>
+<span class="tk-fn">set</span> <span class="tk-str">-euo pipefail</span>
+
+<span class="tk-kw">for</span> member <span class="tk-kw">in</span> <span class="tk-str">"claude"</span> <span class="tk-str">"codex"</span> <span class="tk-str">"gemini"</span>; <span class="tk-kw">do</span>
+  <span class="tk-fn">echo</span> <span class="tk-str">"probing $member"</span>
+  <span class="tk-fn">command</span> <span class="tk-str">-v</span> <span class="tk-str">"$member"</span> <span class="tk-punc">&gt;</span>/dev/null <span class="tk-punc">&amp;&amp;</span> <span class="tk-fn">echo</span> <span class="tk-str">"ok"</span>
+<span class="tk-kw">done</span>
+
+<span class="tk-fn">npm</span> start
+<span class="tk-com"># …后续 54 行已折叠</span></code></pre>
+                </div>
+                <button class="md-code-toggle" type="button">展开全部（62 行）</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="spec-card">
+        <h3>③ 复制成功反馈</h3>
+        <div class="bubble">
+          <div class="bubble-text">
+            <div class="md">
+              <div class="md-code">
+                <div class="md-code-head">
+                  <span class="md-code-lang">json</span>
+                  <span class="md-code-meta">4 行</span>
+                  <button class="md-code-copy ok" type="button">
+                    <svg viewBox="0 0 24 24" fill="none"><path d="M4 12.5l5 5L20 6.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    已复制
+                  </button>
+                </div>
+                <pre><code><span class="tk-punc">{</span>
+  <span class="tk-prop">"port"</span><span class="tk-punc">:</span> <span class="tk-num">4319</span><span class="tk-punc">,</span>
+  <span class="tk-prop">"host"</span><span class="tk-punc">:</span> <span class="tk-str">"127.0.0.1"</span>
+<span class="tk-punc">}</span></code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 行内与安全 ============ -->
+  <div class="mock-section">
+    <h2>行内元素与安全边界</h2>
+    <p class="sub">Agent 输出可能回显网页或文件内容，一律按不可信文本处理：只构建 DOM，不注入 HTML。</p>
+    <div class="spec-grid">
+
+      <div class="spec-card">
+        <h3>行内元素全集</h3>
+        <div class="bubble">
+          <div class="bubble-text">
+            <div class="md">
+              <p><strong>加粗</strong> · <em>斜体</em> · <del>删除线</del> · <code>行内代码</code> · <a href="https://example.com" target="_blank" rel="noopener noreferrer">显式链接</a> · 自动链接 <a href="https://example.com/a" target="_blank" rel="noopener noreferrer">https://example.com/a</a></p>
+              <p>嵌套：<strong>加粗里的 <code>code</code> 与 <em>斜体</em></strong>，以及 <code>代码里的 **星号** 不解析</code>。</p>
+              <p>换行：聊天场景下单个换行就断行（<br>像这样），不必要求两个空格。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="spec-card">
+        <h3>危险内容降级</h3>
+        <div class="bubble">
+          <div class="bubble-text">
+            <div class="md">
+              <p>HTML 原样转义显示：<code>&lt;img src=x onerror=alert(1)&gt;</code></p>
+              <p>非白名单协议不给点击：<a class="md-link-blocked" title="已阻止：仅支持 http / https / mailto">javascript:alert(1)</a></p>
+              <p>远程图片默认不加载，显示为可点击链接（避免外联泄露本机 IP）：<span class="md-img-fallback">图片：diagram.png（点击复制链接）</span></p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="spec-card">
+        <h3>用户气泡（蓝底）同样生效</h3>
+        <div class="msg user" style="margin-top:6px">
+          <div class="avatar me" style="--mc:#64748b">我</div>
+          <div class="msg-main">
+            <div class="msg-head"><span class="m-name">你</span><span class="tag">HUMAN</span><time>21:41:12</time></div>
+            <div class="bubble user-bubble">
+              <div class="bubble-text">
+                <div class="md">
+                  <p>@Qoder 帮我查 <strong>401</strong>，重点看 <code>api()</code>：</p>
+                  <ul>
+                    <li>远程隧道下 Cookie 是否带上</li>
+                    <li>header 校验分支</li>
+                  </ul>
+                  <blockquote><p>只读排查，先别改文件。</p></blockquote>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="spec-card">
+        <h3>高亮配色（深底固定，两主题共用）</h3>
+        <div class="swatches">
+          <span class="swatch"><i style="background:#c4b5fd"></i>关键字 #c4b5fd</span>
+          <span class="swatch"><i style="background:#86efac"></i>字符串 #86efac</span>
+          <span class="swatch"><i style="background:#fbbf24"></i>数字 #fbbf24</span>
+          <span class="swatch"><i style="background:#64748b"></i>注释 #64748b</span>
+          <span class="swatch"><i style="background:#93c5fd"></i>函数 #93c5fd</span>
+          <span class="swatch"><i style="background:#7dd3fc"></i>属性 #7dd3fc</span>
+          <span class="swatch"><i style="background:#94a3b8"></i>标点 #94a3b8</span>
+        </div>
+        <p style="font-size:12.5px;color:var(--muted);line-height:1.75;margin:12px 0 0">
+          覆盖 js/ts、python、java、bash、json、sql 六类；其余语言走通用规则（字符串 / 注释 / 数字）。
+          超过 2000 行的代码块跳过高亮，只保留等宽排版。
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 落地清单 ============ -->
+  <div class="mock-section">
+    <h2>落地清单与性能策略</h2>
+    <p class="sub">确认设计稿后按此实施，不改动服务端协议与数据结构。</p>
+    <div class="spec-grid">
+      <div class="spec-card">
+        <h3>改动文件</h3>
+        <ul class="checklist">
+          <li><b>新增</b> <code>public/markdown.js</code>：零依赖解析器 + 轻量高亮（约 400 行）</li>
+          <li><b>改</b> <code>public/app.js</code>：<code>renderRich()</code> 改为调用新渲染器；流式重绘节流</li>
+          <li><b>改</b> <code>public/styles.css</code>：并入本稿 B 部分样式（含深色与用户气泡反色）</li>
+          <li><b>改</b> <code>public/index.html</code>：无需改动（脚本由 app.js import）</li>
+          <li><b>不改</b> <code>server.js</code> / <code>lib/*</code>：消息结构与 SSE 事件不变</li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3>流式不卡顿</h3>
+        <ul class="checklist">
+          <li><b>块级缓存</b>：按已闭合块切分，缓存每块 DOM；每次只重解析尾部未闭合块</li>
+          <li><b>节流</b>：执行中 120ms 重绘一次（现状是每帧），结束后立即完整重绘</li>
+          <li><b>高亮延后</b>：仅对已闭合代码块高亮，流式中只做纯文本排版</li>
+          <li><b>上限</b>：单条 160k 字符（现有 MAX_TEXT）下仍只解析增量</li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h3>验证矩阵</h3>
+        <ul class="checklist">
+          <li><b>默认态</b>：新成员首次回复（无 persona、无历史）纯文本不被误解析</li>
+          <li><b>显式</b>：标题 / 表格 / 任务列表 / 引用 / 嵌套列表 / 六种语言高亮</li>
+          <li><b>边界</b>：未闭合围栏、空表格、超长代码、中文标点、`&lt;script&gt;` 与危险链接</li>
+          <li><b>其他</b>：用户蓝底气泡、深色主题、SSE 断线降级轮询、历史消息回放</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  document.getElementById('themeBtn').addEventListener('click', function () {
+    var next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem('agentchat-theme', next); } catch (e) {}
+  });
+</script>
+</body>
+</html>
