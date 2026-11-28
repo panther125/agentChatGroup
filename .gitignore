@@ -17,3 +17,4 @@ auth*.json
 .trae/
 .idea/
 .workbuddy/
+.qoder-input-files/
